@@ -1,0 +1,40 @@
+services:
+  enterprise-studio:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    # On Linux enterprise servers, host networking allows Studio to healthcheck
+    # sibling Docker Sandbox containers bound to 127.0.0.1:4100-4199 directly.
+    network_mode: host
+    env_file:
+      - .env.local
+    environment:
+      - NODE_ENV=production
+      - HOSTNAME=127.0.0.1
+      - BASE_REPO_PATH=/opt/enterprise-app
+      - SANDBOX_ROOT=/opt/prompt2app-sandboxes
+      - SANDBOX_HOST_ROOT=${SANDBOX_HOST_ROOT:-/opt/prompt2app-sandboxes}
+      - STUDIO_AUTH_ENABLED=${STUDIO_AUTH_ENABLED:-true}
+      - HIDE_SAMPLE_PROJECT=${HIDE_SAMPLE_PROJECT:-true}
+      - MAX_CONCURRENT_SESSIONS=${MAX_CONCURRENT_SESSIONS:-3}
+      - SESSION_IDLE_TTL_MINUTES=${SESSION_IDLE_TTL_MINUTES:-120}
+      - RATE_LIMIT_REQUESTS_PER_MINUTE=${RATE_LIMIT_REQUESTS_PER_MINUTE:-10}
+      - LLM_TIMEOUT_MS=${LLM_TIMEOUT_MS:-60000}
+      - MAX_TOOL_TURNS=${MAX_TOOL_TURNS:-8}
+      - SANDBOX_MEMORY_LIMIT=${SANDBOX_MEMORY_LIMIT:-1536m}
+      - SANDBOX_CPU_LIMIT=${SANDBOX_CPU_LIMIT:-1.5}
+      - PREVIEW_BIND_HOST=${PREVIEW_BIND_HOST:-127.0.0.1}
+      - PREVIEW_PUBLIC_URL_TEMPLATE=${PREVIEW_PUBLIC_URL_TEMPLATE:-http://127.0.0.1:{port}}
+      - COOKIE_SECURE=${COOKIE_SECURE:-false}
+      - STUDIO_PUBLIC_URL=${STUDIO_PUBLIC_URL:-http://127.0.0.1:3000}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${BASE_REPO_PATH:-./sample-base-app}:/opt/enterprise-app:ro
+      - ${SANDBOX_HOST_ROOT:-/opt/prompt2app-sandboxes}:/opt/prompt2app-sandboxes
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped

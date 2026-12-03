@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Next.js
+.next/
+out/
+
+# Local env files
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Sandbox runtime clones & exports
+.sandboxes/
+
+# Testing & build artifacts
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+.DS_Store

@@ -1,0 +1,54 @@
+{
+  "version": "1.0",
+  "projectId": "enterprise-portal-base",
+  "name": "Enterprise Customer Portal (Sample)",
+  "runtime": {
+    "dockerfilePath": "Dockerfile",
+    "baseImage": "node:22-alpine",
+    "containerPort": 3000,
+    "installCommand": "npm install",
+    "devCommand": "npm run dev",
+    "buildCheckCommand": "npm run typecheck && npm run build",
+    "healthcheckPath": "/",
+    "dockerNetwork": "",
+    "envPassthroughAllowlist": ["NODE_ENV", "VITE_APP_NAME"]
+  },
+  "permissions": {
+    "editableGlobs": [
+      "src/config/branding.ts",
+      "src/themes/**",
+      "src/components/custom/**",
+      "src/pages/landing/**"
+    ],
+    "lockedGlobs": [
+      "src/core/**",
+      "src/auth/**",
+      "src/billing/**",
+      ".env*",
+      "package.json",
+      "package-lock.json",
+      "pnpm-lock.yaml",
+      "vite.config.*",
+      "next.config.*",
+      "tsconfig.json",
+      "Dockerfile*",
+      "prompt2app.policy.json"
+    ],
+    "hiddenFromReadGlobs": [
+      ".env*",
+      "**/*.pem",
+      "**/*.key",
+      "**/*secret*",
+      ".git/**"
+    ],
+    "allowCreateFiles": true,
+    "allowDeleteFiles": false,
+    "maxFileSizeBytes": 200000,
+    "maxChangedFilesPerRun": 10
+  },
+  "git": {
+    "baseBranch": "main",
+    "branchPrefix": "custom/",
+    "requireBuildPassBeforeCheckpoint": true
+  }
+}
