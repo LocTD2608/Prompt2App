@@ -1,3 +1,4 @@
+import { appendAuditEvent, redactSensitiveString } from "../audit/audit-logger";
 import type {
   BlockedRequestItem,
   CustomizationPlan,
@@ -11,20 +12,79 @@ import {
   type ToolExecutionContext,
 } from "./tools";
 
-export function resolveActiveProvider(requested: ProviderMode = "auto"): ResolvedProvider {
+export type RealLlmProvider = "gemini" | "openai";
+
+const providerCooldownUntil = new Map<RealLlmProvider, number>();
+
+function getFailoverCooldownMs(): number {
+  const parsed = Number(process.env.LLM_FAILOVER_COOLDOWN_MS);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 5 * 60 * 1000;
+}
+
+export function markProviderDegraded(provider: RealLlmProvider): void {
+  providerCooldownUntil.set(provider, Date.now() + getFailoverCooldownMs());
+}
+
+export function clearProviderDegraded(provider: RealLlmProvider): void {
+  providerCooldownUntil.delete(provider);
+}
+
+export function isProviderInCooldown(provider: RealLlmProvider): boolean {
+  const until = providerCooldownUntil.get(provider);
+  if (until === undefined) return false;
+  if (Date.now() >= until) {
+    providerCooldownUntil.delete(provider);
+    return false;
+  }
+  return true;
+}
+
+export function resetProviderFailoverState(): void {
+  providerCooldownUntil.clear();
+}
+
+export function resolveProviderChain(requested: ProviderMode = "auto"): ResolvedProvider[] {
   const defaultMode = (process.env.DEFAULT_PROVIDER?.trim() as ProviderMode | undefined) || "auto";
   const effective = requested === "auto" ? defaultMode : requested;
 
   const hasOpenAi = Boolean(process.env.OPENAI_API_KEY?.trim() || process.env.OPENAI_BASE_URL?.trim());
   const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
 
-  if (effective === "mock") return "mock";
-  if (effective === "openai") return hasOpenAi ? "openai" : "mock";
-  if (effective === "gemini") return hasGemini ? "gemini" : "mock";
+  if (effective === "mock") return ["mock"];
 
-  if (hasOpenAi) return "openai";
-  if (hasGemini) return "gemini";
-  return "mock";
+  let baseChain: RealLlmProvider[];
+  if (effective === "gemini") {
+    baseChain = [
+      ...(hasGemini ? (["gemini"] as const) : []),
+      ...(hasOpenAi ? (["openai"] as const) : []),
+    ];
+  } else if (effective === "openai") {
+    baseChain = [
+      ...(hasOpenAi ? (["openai"] as const) : []),
+      ...(hasGemini ? (["gemini"] as const) : []),
+    ];
+  } else {
+    // "auto" keeps OpenAI-compatible first when configured, with Gemini as fallback (and vice versa)
+    baseChain = [
+      ...(hasOpenAi ? (["openai"] as const) : []),
+      ...(hasGemini ? (["gemini"] as const) : []),
+    ];
+  }
+
+  if (baseChain.length === 0) return ["mock"];
+
+  if (baseChain.length === 2) {
+    const [primary, backup] = baseChain;
+    if (isProviderInCooldown(primary) && !isProviderInCooldown(backup)) {
+      return [backup, primary];
+    }
+  }
+
+  return baseChain;
+}
+
+export function resolveActiveProvider(requested: ProviderMode = "auto"): ResolvedProvider {
+  return resolveProviderChain(requested)[0];
 }
 
 function extractJsonBlock(text: string): string | null {
@@ -437,7 +497,7 @@ async function fetchWithTimeout(
   providerLabel: string,
 ): Promise<Response> {
   const timeoutMs = getLlmTimeoutMs();
-  const maxAttempts = process.env.VITEST ? 1 : 3;
+  const maxAttempts = process.env.VITEST ? 1 : 2;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     const controller = new AbortController();
@@ -701,6 +761,79 @@ export async function runGeminiToolLoop(options: {
   }
 
   return "Đã đạt giới hạn vòng gọi tool tối đa cho lượt này.";
+}
+
+export async function runLlmToolLoopWithFailover(options: {
+  requestedProvider: ProviderMode;
+  systemPrompt: string;
+  userPrompt: string;
+  allowedTools: AgentToolName[];
+  ctx: ToolExecutionContext;
+  maxTurns?: number;
+}): Promise<{ provider: RealLlmProvider; text: string; failedOverFrom?: RealLlmProvider }> {
+  const candidates = resolveProviderChain(options.requestedProvider).filter(
+    (p): p is RealLlmProvider => p !== "mock",
+  );
+
+  if (candidates.length === 0) {
+    throw new Error("Chưa cấu hình LLM provider khả dụng (GEMINI_API_KEY / OPENAI_API_KEY).");
+  }
+
+  const errors: string[] = [];
+  let failedOverFrom: RealLlmProvider | undefined;
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidate = candidates[i];
+    try {
+      const text =
+        candidate === "openai"
+          ? await runOpenAiToolLoop({
+              systemPrompt: options.systemPrompt,
+              userPrompt: options.userPrompt,
+              allowedTools: options.allowedTools,
+              ctx: options.ctx,
+              maxTurns: options.maxTurns,
+            })
+          : await runGeminiToolLoop({
+              systemPrompt: options.systemPrompt,
+              userPrompt: options.userPrompt,
+              allowedTools: options.allowedTools,
+              ctx: options.ctx,
+              maxTurns: options.maxTurns,
+            });
+
+      clearProviderDegraded(candidate);
+      return {
+        provider: candidate,
+        text,
+        ...(failedOverFrom ? { failedOverFrom } : {}),
+      };
+    } catch (err) {
+      markProviderDegraded(candidate);
+      const safeErr = redactSensitiveString(err instanceof Error ? err.message : String(err));
+      errors.push(`${candidate}: ${safeErr}`);
+
+      if (i + 1 < candidates.length) {
+        const nextCandidate = candidates[i + 1];
+        failedOverFrom = failedOverFrom ?? candidate;
+        appendAuditEvent({
+          sessionId: options.ctx.sessionId,
+          actorRole: options.ctx.actor?.role ?? "system",
+          actorId: options.ctx.actor?.actorId ?? "agent",
+          action: "PROVIDER_FAILOVER",
+          summary: `Tự động chuyển LLM provider từ ${candidate} sang ${nextCandidate} do lỗi/hết quota.`,
+          details: {
+            fromProvider: candidate,
+            toProvider: nextCandidate,
+            reason: safeErr.slice(0, 300),
+          },
+          workspacePath: options.ctx.workspacePath,
+        });
+      }
+    }
+  }
+
+  throw new Error(errors.join(" | "));
 }
 
 export function parseLlmPlanResponse(

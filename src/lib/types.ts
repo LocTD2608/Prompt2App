@@ -21,7 +21,8 @@ export type AuditAction =
   | "ADMIN_EXPORTED"
   | "SESSION_DESTROYED"
   | "SESSION_REAPED_IDLE"
-  | "RATE_LIMITED";
+  | "RATE_LIMITED"
+  | "PROVIDER_FAILOVER";
 
 export interface AuditEntry {
   timestamp: number;

@@ -9,10 +9,9 @@ import type {
 import {
   parseLlmPlanResponse,
   resolveActiveProvider,
-  runGeminiToolLoop,
+  runLlmToolLoopWithFailover,
   runMockExecution,
   runMockPlanGeneration,
-  runOpenAiToolLoop,
 } from "./providers";
 import { executeAgentTool, type ToolExecutionContext } from "./tools";
 
@@ -62,28 +61,23 @@ export async function runInspectionAndPlan(options: {
   ].join("\n");
 
   try {
-    const rawText =
-      activeProvider === "openai"
-        ? await runOpenAiToolLoop({
-            systemPrompt,
-            userPrompt: prompt,
-            allowedTools: ["list_files", "search_code", "read_file"],
-            ctx,
-            maxTurns: 6,
-          })
-        : await runGeminiToolLoop({
-            systemPrompt,
-            userPrompt: prompt,
-            allowedTools: ["list_files", "search_code", "read_file"],
-            ctx,
-            maxTurns: 6,
-          });
+    const llmRes = await runLlmToolLoopWithFailover({
+      requestedProvider,
+      systemPrompt,
+      userPrompt: prompt,
+      allowedTools: ["list_files", "search_code", "read_file"],
+      ctx,
+      maxTurns: 6,
+    });
 
-    const parsed = parseLlmPlanResponse(rawText, ctx);
+    const parsed = parseLlmPlanResponse(llmRes.text, ctx);
+    const failoverNote = llmRes.failedOverFrom
+      ? `(Đã tự động chuyển sang ${llmRes.provider} do ${llmRes.failedOverFrom} hết quota/lỗi)\n\n`
+      : "";
     return {
-      provider: activeProvider,
+      provider: llmRes.provider,
       plan: parsed.plan,
-      assistantMessage: parsed.assistantMessage,
+      assistantMessage: `${failoverNote}${parsed.assistantMessage}`,
     };
   } catch (err) {
     // Graceful fallback to mock only if requestedProvider === "auto"
@@ -108,7 +102,7 @@ export async function runPatchAndVerify(options: {
   onPhaseChange?: (phase: "apply_patches" | "verify_in_sandbox", status: "start" | "finish") => void;
 }): Promise<ExecutionPhaseResult> {
   const { prompt, plan, notes, requestedProvider, ctx, onPhaseChange } = options;
-  const activeProvider = resolveActiveProvider(requestedProvider);
+  let activeProvider = resolveActiveProvider(requestedProvider);
   const manifest = ctx.policyGuard.getManifest();
 
   let executionSummary = "";
@@ -138,22 +132,18 @@ export async function runPatchAndVerify(options: {
         .filter(Boolean)
         .join("\n\n");
 
-      executionSummary =
-        activeProvider === "openai"
-          ? await runOpenAiToolLoop({
-              systemPrompt,
-              userPrompt,
-              allowedTools: ["list_files", "search_code", "read_file", "patch_file"],
-              ctx,
-              maxTurns: 8,
-            })
-          : await runGeminiToolLoop({
-              systemPrompt,
-              userPrompt,
-              allowedTools: ["list_files", "search_code", "read_file", "patch_file"],
-              ctx,
-              maxTurns: 8,
-            });
+      const llmRes = await runLlmToolLoopWithFailover({
+        requestedProvider,
+        systemPrompt,
+        userPrompt,
+        allowedTools: ["list_files", "search_code", "read_file", "patch_file"],
+        ctx,
+        maxTurns: 8,
+      });
+      activeProvider = llmRes.provider;
+      executionSummary = llmRes.failedOverFrom
+        ? `(Đã tự động chuyển sang ${llmRes.provider} do ${llmRes.failedOverFrom} hết quota/lỗi)\n\n${llmRes.text}`
+        : llmRes.text;
     }
   } finally {
     onPhaseChange?.("apply_patches", "finish");
@@ -195,23 +185,15 @@ export async function runPatchAndVerify(options: {
             "Build trong Docker Sandbox bị lỗi. Hãy đọc lỗi, dùng read_file và patch_file (chỉ trong vùng editableGlobs) để sửa dứt điểm lỗi biên dịch/typecheck.";
           const fixUserPrompt = `Kết quả run_build_check thất bại (vòng tự sửa ${attempt}/${MAX_AUTO_FIX_ROUNDS}):\n\n${output}`;
 
-          if (activeProvider === "openai") {
-            await runOpenAiToolLoop({
-              systemPrompt: fixSystemPrompt,
-              userPrompt: fixUserPrompt,
-              allowedTools: ["read_file", "patch_file"],
-              ctx,
-              maxTurns: 4,
-            });
-          } else {
-            await runGeminiToolLoop({
-              systemPrompt: fixSystemPrompt,
-              userPrompt: fixUserPrompt,
-              allowedTools: ["read_file", "patch_file"],
-              ctx,
-              maxTurns: 4,
-            });
-          }
+          const fixRes = await runLlmToolLoopWithFailover({
+            requestedProvider,
+            systemPrompt: fixSystemPrompt,
+            userPrompt: fixUserPrompt,
+            allowedTools: ["read_file", "patch_file"],
+            ctx,
+            maxTurns: 4,
+          });
+          activeProvider = fixRes.provider;
         } else {
           break;
         }

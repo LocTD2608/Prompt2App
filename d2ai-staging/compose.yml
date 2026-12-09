@@ -1,0 +1,54 @@
+name: d2ai-p2a-staging
+
+services:
+  db:
+    image: postgres:16-alpine
+    env_file:
+      - .env.staging
+    environment:
+      POSTGRES_DB: rms
+      POSTGRES_USER: rms
+      TZ: Asia/Ho_Chi_Minh
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rms -d rms"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  api:
+    image: d2ai-rms-backend
+    env_file:
+      - .env.staging
+    command:
+      [
+        "uvicorn",
+        "app.main:app",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8000",
+        "--proxy-headers",
+        "--forwarded-allow-ips",
+        "*",
+      ]
+    volumes:
+      - storage:/app/storage
+      - /home/ai_team/dung/nckh/sample_data:/data/sample_data:ro
+      - /home/ai_team/dung/nckh/lab_policy:/data/lab_policy:ro
+      - /home/ai_team/dung/nckh/chuanbidexuat:/data/chuanbidexuat:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  storage:

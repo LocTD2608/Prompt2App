@@ -8,9 +8,11 @@ out/
 
 # Local env files
 .env
-.env.local
-.env.*.local
+.env.*
+**/.env
+**/.env.*
 !.env.example
+!**/.env.example
 
 # Sandbox runtime clones & exports
 .sandboxes/

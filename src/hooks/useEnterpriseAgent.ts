@@ -84,6 +84,21 @@ function cloneAgentState(raw: unknown, fallback?: SandboxSession): EnterpriseAge
   };
 }
 
+function safeRandomId(): string {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return globalThis.crypto.randomUUID();
+  }
+  if (typeof globalThis.crypto?.getRandomValues === "function") {
+    const bytes = new Uint8Array(16);
+    globalThis.crypto.getRandomValues(bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  return `id-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export function useEnterpriseAgent() {
   const agentRef = useRef<HttpAgent | null>(null);
 
@@ -485,7 +500,7 @@ export function useEnterpriseAgent() {
         setMessages((prev) => [
           ...prev,
           {
-            id: crypto.randomUUID(),
+            id: safeRandomId(),
             role: "assistant",
             content: `Đã hoàn tác workspace về Git Checkpoint ${sha.slice(0, 7)}. Live Preview đang tải lại phiên bản tương ứng.`,
             createdAt: Date.now(),
@@ -747,14 +762,14 @@ export function useEnterpriseAgent() {
       setToolCalls([]);
       setIsRunning(true);
 
-      const userMsgId = crypto.randomUUID();
-      setMessages((prev) => [
-        ...prev,
-        { id: userMsgId, role: "user", content: trimmed, createdAt: Date.now() },
-      ]);
-      agentRef.current.addMessage({ id: userMsgId, role: "user", content: trimmed });
-
       try {
+        const userMsgId = safeRandomId();
+        setMessages((prev) => [
+          ...prev,
+          { id: userMsgId, role: "user", content: trimmed, createdAt: Date.now() },
+        ]);
+        agentRef.current.addMessage({ id: userMsgId, role: "user", content: trimmed });
+
         await agentRef.current.runAgent(
           {
             forwardedProps: {
